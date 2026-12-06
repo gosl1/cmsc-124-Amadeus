@@ -1,5 +1,9 @@
 package main
 
+// Parser turns a list of tokens into one expression tree.
+// Its only state is the token list and `current`, the index of the next
+// token to look at. Everything else (how deep we are, what's half-built)
+// lives in the chain of function calls.
 type Parser struct {
 	tokens  []Token
 	current int
@@ -12,6 +16,11 @@ func NewParser(tokens []Token) *Parser {
 	}
 }
 
+// ---- Token helpers: everything below is built from these ----
+
+// peek returns the current token without consuming it.
+// If the index ran past the list, it returns a made-up EOF so callers
+// always get a valid token.
 func (p *Parser) peek() Token {
 	if p.current >= len(p.tokens) {
 		return Token{Type: EOF, Line: 1}
@@ -19,6 +28,8 @@ func (p *Parser) peek() Token {
 	return p.tokens[p.current]
 }
 
+// previous returns the token that was most recently consumed.
+// Used after match() to get at the operator it just consumed.
 func (p *Parser) previous() Token {
 	if p.current == 0 {
 		return Token{Type: EOF, Line: p.peek().Line}
@@ -30,6 +41,8 @@ func (p *Parser) isAtEnd() bool {
 	return p.peek().Type == EOF
 }
 
+// advance consumes the current token and returns it.
+// It never moves past EOF, so calling it at the end is harmless.
 func (p *Parser) advance() Token {
 	if !p.isAtEnd() {
 		p.current++
@@ -37,6 +50,8 @@ func (p *Parser) advance() Token {
 	return p.previous()
 }
 
+// check reports whether the current token is any of the given types,
+// without consuming anything.
 func (p *Parser) check(types ...TokenType) bool {
 	for _, typ := range types {
 		if p.peek().Type == typ {
@@ -47,6 +62,9 @@ func (p *Parser) check(types ...TokenType) bool {
 	return false
 }
 
+// match consumes the current token only if it is one of the given types.
+// Returns whether it did. This is the "is the next token an operator I
+// handle?" test that drives every operator loop below.
 func (p *Parser) match(types ...TokenType) bool {
 	if p.check(types...) {
 		p.advance()
@@ -56,6 +74,9 @@ func (p *Parser) match(types ...TokenType) bool {
 	return false
 }
 
+// ---- Syntax errors ----
+
+// parseError records which token caused the problem and what was expected.
 type parseError struct {
 	token   Token
 	message string
@@ -65,6 +86,9 @@ func (e parseError) Error() string {
 	return formatParseError(e.token, e.message)
 }
 
+// fail aborts the current parse immediately. We're usually several rule
+// functions deep when an error is found, so rather than passing an error back
+// through each one, fail unwinds all of them at once; Parse() catches it.
 func (p *Parser) fail(token Token, message string) {
 	panic(parseError{
 		token:   token,
@@ -72,6 +96,9 @@ func (p *Parser) fail(token Token, message string) {
 	})
 }
 
+// consume requires the current token to be of the given type and returns it;
+// otherwise it fails with the given message. This is where "Expect ..." errors
+// come from.
 func (p *Parser) consume(tokenType TokenType, message string) Token {
 	if p.check(tokenType) {
 		return p.advance()
@@ -81,6 +108,11 @@ func (p *Parser) consume(tokenType TokenType, message string) Token {
 	return Token{}
 }
 
+// ---- Entry points ----
+
+// Parse parses ONE expression from this parser's tokens and requires that it
+// uses all of them. If anything calls fail(), the abort is caught here and
+// returned as an error. Any other kind of abort is a bug and is passed on.
 func (p *Parser) Parse() (expr Expr, err error) {
 	defer func() {
 		if recovered := recover(); recovered != nil {
@@ -93,17 +125,27 @@ func (p *Parser) Parse() (expr Expr, err error) {
 	}()
 
 	expr = p.parseExpression()
+	// Leftover tokens mean something like "1 2": a valid expression followed by junk.
 	if !p.isAtEnd() {
 		p.fail(p.peek(), "Unexpected token.")
 	}
 	return expr, nil
 }
 
+// parseExpressions splits the file's tokens into lines and parses each line as
+// its own expression. A new line number means a new expression.
+//
+// Each line gets a fresh Parser, so an error on one line cannot affect the
+// others. That's how several syntax errors can be reported from one file.
+// Returns the successfully parsed expressions and the errors, separately.
 func parseExpressions(tokens []Token) ([]Expr, []parseError) {
 	var expressions []Expr
 	var parseErrors []parseError
 	var lineTokens []Token
 
+	// parseLine parses the tokens gathered so far, records either the result or
+	// the error, and clears the buffer. It adds a closing EOF token (with the
+	// given line number) so each line looks like a complete token stream.
 	parseLine := func(eofLine int) {
 		lineTokens = append(lineTokens, Token{Type: EOF, Line: eofLine})
 		expr, err := NewParser(lineTokens).Parse()
@@ -122,13 +164,17 @@ func parseExpressions(tokens []Token) ([]Expr, []parseError) {
 	for _, token := range tokens {
 		if token.Type == EOF {
 			if len(lineTokens) > 0 {
+				// Flush the final line.
 				parseLine(token.Line)
 			} else if len(expressions) == 0 && len(parseErrors) == 0 {
+				// Nothing at all in the file (empty or comment-only):
+				// parse the empty line anyway so it fails with "Expect expression."
 				parseLine(token.Line)
 			}
 			break
 		}
 
+		// First token of a new line: the previous line is complete, so parse it now.
 		if len(lineTokens) > 0 && token.Line != lineTokens[0].Line {
 			parseLine(lineTokens[0].Line)
 		}
@@ -138,10 +184,27 @@ func parseExpressions(tokens []Token) ([]Expr, []parseError) {
 	return expressions, parseErrors
 }
 
+// ---- Expression rules ----
+// One function per precedence level, loosest first. Each level gets its
+// operands by calling the next level down, so tighter-binding operators are
+// always fully built before a looser one sees them.
+//
+// For the left-associative levels the pattern is:
+//   1. parse the first operand from the level below
+//   2. while the next token is one of this level's operators: consume it,
+//      parse another operand, and wrap everything built so far as the LEFT
+//      child of a new Binary node
+// so "1 - 2 - 3" grows as ((1 - 2) - 3).
+
+// parseExpression is the starting point for a full expression.
 func (p *Parser) parseExpression() Expr {
 	return p.parseAssignment()
 }
 
+// parseAssignment first parses the left side as an ordinary expression. Only
+// if an "=" follows does it check that what it parsed is a plain variable.
+// The right side is parsed by calling itself, so "a = b = c" becomes
+// a = (b = c). Anything else on the left (like "1 = 2") fails at the "=".
 func (p *Parser) parseAssignment() Expr {
 	expr := p.parseOr()
 	if p.match(EQUAL) {
@@ -156,6 +219,7 @@ func (p *Parser) parseAssignment() Expr {
 	return expr
 }
 
+// parseOr: loosest binary level, so "a or b and c" groups as "a or (b and c)".
 func (p *Parser) parseOr() Expr {
 	expr := p.parseAnd()
 	for p.match(OR) {
@@ -188,6 +252,7 @@ func (p *Parser) parseComparison() Expr {
 	return expr
 }
 
+// parseTerm handles + and -.
 func (p *Parser) parseTerm() Expr {
 	expr := p.parseFactor()
 	for p.match(MINUS, PLUS) {
@@ -196,6 +261,8 @@ func (p *Parser) parseTerm() Expr {
 	return expr
 }
 
+// parseFactor handles *, / and %, which bind tighter than + and -. By the time
+// parseTerm sees a product like 3 * 4, it has already been built into one node.
 func (p *Parser) parseFactor() Expr {
 	expr := p.parseUnary()
 	for p.match(SLASH, STAR, PERCENT) {
@@ -204,6 +271,8 @@ func (p *Parser) parseFactor() Expr {
 	return expr
 }
 
+// parseUnary: if there's a prefix operator, parse what follows by calling
+// itself, so chains like "!!x" or "--5" nest one Unary inside another.
 func (p *Parser) parseUnary() Expr {
 	if p.match(BANG, MINUS) {
 		return Unary{Operator: p.previous(), Right: p.parseUnary()}
@@ -211,6 +280,11 @@ func (p *Parser) parseUnary() Expr {
 	return p.parsePrimary()
 }
 
+// parsePrimary is the bottom: the only place tokens become leaf nodes.
+// It tries each kind of leaf in turn. Literal values were already converted by
+// the scanner and are read from the token. A "(" starts a grouped expression,
+// which restarts at the top (parseExpression) and then requires the ")".
+// If nothing matches, the current token can't start an expression.
 func (p *Parser) parsePrimary() Expr {
 	if p.match(FALSE) {
 		return Literal{Value: false, Token: p.previous()}

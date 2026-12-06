@@ -10,6 +10,13 @@ import (
 	"strings"
 )
 
+// main picks a mode from the command-line arguments:
+//
+//	--eval/--parse/--tokenize <file>  run that pipeline stage on the file
+//	(no arguments)                    start the REPL
+//	<file>                            Lab 0 behavior (prints Hello World)
+//
+// Anything else is a usage error (exit 64).
 func main() {
 	args := os.Args[1:]
 
@@ -34,6 +41,7 @@ func main() {
 	}
 
 	// Lab 0 accepts a plain source-file argument.
+	// A leading "--" is excluded so an unknown flag isn't mistaken for a filename.
 	if len(args) == 1 && !strings.HasPrefix(args[0], "--") {
 		runLab0(args[0])
 		return
@@ -45,6 +53,8 @@ func main() {
 
 }
 
+// runLab0 only checks that the file is readable, then prints a fixed greeting.
+// It does not scan, parse, or run the file.
 func runLab0(path string) {
 	if _, err := os.ReadFile(path); err != nil {
 		fmt.Fprintf(os.Stderr, "ama: cannot read '%s': %v\n", path, err)
@@ -54,24 +64,38 @@ func runLab0(path string) {
 	os.Exit(0)
 }
 
-// runREPL reads and evaluates one expression at a time.
+// runREPL reads one line at a time and evaluates it.
+//
+// Each line goes: scan -> parse -> evaluate -> print the value. A failure at
+// any step prints its error and goes back to the prompt, so one bad line
+// never ends the session.
+//
+// The evaluator is created ONCE, before the loop, so variables assigned on one
+// line are still there on later lines.
 func runREPL() {
 	reader := bufio.NewReader(os.Stdin)
 	evaluator := NewEvaluator()
 	for {
 		fmt.Print("> ")
+		// The last line of input may arrive together with the end-of-input
+		// signal, so the line is handled first and the signal checked after.
 		line, err := reader.ReadString('\n')
 		if line != "" {
 			tokens, failed := NewScanner(line).ScanTokens()
+			// Only the EOF token present means the line was blank/comment-only: skip it.
+			// If scanning failed, the scanner already printed its message.
 			if !failed && len(tokens) > 1 {
 				expr, parseErr := NewParser(tokens).Parse()
 				if parseErr != nil {
+					// Syntax error: print it, nothing is evaluated.
 					if syntaxErr, ok := parseErr.(parseError); ok {
 						reportParseError(syntaxErr)
 					} else {
 						fmt.Fprintln(os.Stderr, parseErr)
 					}
 				} else {
+					// Parsed fine: evaluate. A runtime error is printed and the
+					// loop continues (unlike file mode, which exits 70).
 					value, evalErr := evaluator.Evaluate(expr)
 					if evalErr != nil {
 						reportRuntimeError(evalErr)
@@ -81,16 +105,20 @@ func runREPL() {
 				}
 			}
 		}
+		// End of input (Ctrl-D) or a read failure ends the session.
 		if err != nil {
 			if err != io.EOF {
 				fmt.Fprintf(os.Stderr, "ama: input error: %v\n", err)
 			}
-			fmt.Println()
+			fmt.Println() // finish the line the "> " prompt was on
 			return
 		}
 	}
 }
 
+// runFileTokenize scans the file and prints one token per line.
+// If the scanner reported any error, nothing is printed to stdout and the
+// exit code is 65 (the scanner's messages are already on stderr).
 func runFileTokenize(path string) {
 	source, err := os.ReadFile(path)
 	if err != nil {
@@ -110,6 +138,11 @@ func runFileTokenize(path string) {
 	os.Exit(0)
 }
 
+// runFileEval runs the full pipeline on a file: scan -> parse -> evaluate.
+//
+//	scan error or syntax error  -> exit 65, nothing evaluated, nothing on stdout
+//	runtime error               -> exit 70, values printed before the error stay printed
+//	otherwise                   -> exit 0
 func runFileEval(path string) {
 	source, err := os.ReadFile(path)
 	if err != nil {
@@ -122,6 +155,8 @@ func runFileEval(path string) {
 		os.Exit(65)
 	}
 
+	// Every line is parsed BEFORE anything is evaluated, and every syntax error
+	// is reported. This is why a bad line late in the file means no output at all.
 	expressions, parseErrors := parseExpressions(tokens)
 	if len(parseErrors) > 0 {
 		for _, parseErr := range parseErrors {
@@ -130,6 +165,8 @@ func runFileEval(path string) {
 		os.Exit(65)
 	}
 
+	// All expressions share one evaluator, so an assignment on one line is
+	// visible to later lines. Evaluation stops at the first runtime error.
 	evaluator := NewEvaluator()
 	for _, expr := range expressions {
 		value, err := evaluator.Evaluate(expr)
@@ -142,6 +179,9 @@ func runFileEval(path string) {
 	os.Exit(0)
 }
 
+// reportRuntimeError prints "[line N] Runtime error: message" to stderr.
+// The line comes from the token stored in the error. If the error didn't come
+// from the evaluator's own error type, there is no token, so no line is shown.
 func reportRuntimeError(err error) {
 	var runtimeErr RuntimeError
 	if errors.As(err, &runtimeErr) {
@@ -152,6 +192,9 @@ func reportRuntimeError(err error) {
 	fmt.Fprintf(os.Stderr, "Runtime error: %v\n", err)
 }
 
+// formatValue turns a result into the text --eval and the REPL print:
+// null prints "null", strings print WITHOUT quotes, numbers print in shortest
+// form (5, not 5.0), booleans print true/false.
 func formatValue(value any) string {
 	switch value := value.(type) {
 	case nil:
@@ -165,6 +208,9 @@ func formatValue(value any) string {
 	}
 }
 
+// runFileParse runs scan -> parse and prints one tree per expression.
+// Same all-or-nothing behavior as runFileEval: any scan or syntax error means
+// exit 65 with nothing printed to stdout.
 func runFileParse(path string) {
 	source, err := os.ReadFile(path)
 	if err != nil {

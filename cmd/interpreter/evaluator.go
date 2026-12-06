@@ -5,53 +5,63 @@ import (
 	"math"
 )
 
-// RuntimeError represents an error that occurs while evaluating an expression.
-// It stores the operator responsible for the error so we can identify its
-// source location when reporting the error.
-
+// RuntimeError is what the evaluator returns when a valid tree can't be
+// computed (wrong operand types, division by zero, undefined variable, ...).
+// It carries the token responsible so the error can be reported with a line
+// number. For variable errors, that token is the variable's name.
 type RuntimeError struct {
 	Operator Token
 	Message  string
 }
 
-// Error implements Go's error interface, allowing RuntimeError to be
-// returned and handled like any other Go error.
 func (e RuntimeError) Error() string {
 	return e.Message
 }
 
+// Evaluator walks expression trees and computes values. It owns the current
+// environment (the variable table), which persists across Evaluate calls, so
+// an assignment in one expression is visible to the next.
+//
+// Runtime values are: nil (null), bool, float64 (all numbers), and string.
 type Evaluator struct {
 	environment *Environment
 }
 
-// NewEvaluator creates and returns an Evaluator with an empty environment.
+// NewEvaluator creates an evaluator with an empty environment.
 func NewEvaluator() *Evaluator {
 	return &Evaluator{
 		environment: NewEnvironment(),
 	}
 }
 
-// Define makes a variable available to this evaluator.
-// This will also be useful when variable declaration support is added.
+// Define creates a variable in the current environment.
+// Nothing calls this yet; it's for when declarations are added.
 func (e *Evaluator) Define(name Token, value any) {
 	e.environment.Define(name, value)
 }
 
-// Evaluate recursively evaluates an AST expression and returns its resulting
-// runtime value. If evaluation fails, it returns an error instead.
+// Evaluate computes the value of an expression tree.
+//
+// It works bottom-up: each node evaluates its children first, then combines
+// their values. On any failure it returns (nil, error) and every caller
+// passes that error straight up, so the whole evaluation stops at the first
+// problem and the error surfaces at the top.
 func (e *Evaluator) Evaluate(expr Expr) (any, error) {
 
-	// type switch determines which AST node is being evaluated.
 	switch expr := expr.(type) {
 
 	case Literal:
-		// Literals already contain their runtime value, so no computation is needed.
+		// Leaf: the value was already computed by the scanner.
 		return expr.Value, nil
 
 	case Variable:
+		// Leaf: look the name up in the environment. Fails if it was never defined.
 		return e.environment.Get(expr.Name)
 
 	case Assign:
+		// Compute the new value first, then store it. Storing fails if the
+		// variable doesn't already exist (assignment never creates variables).
+		// The assigned value is also the result, so "a = b = 3" works.
 		value, err := e.Evaluate(expr.Value)
 		if err != nil {
 			return nil, err
@@ -62,39 +72,31 @@ func (e *Evaluator) Evaluate(expr Expr) (any, error) {
 		return value, nil
 
 	case Grouping:
-		// Evaluate the expression contained within the parentheses.
+		// Parentheses have no runtime effect; just evaluate what's inside.
 		return e.Evaluate(expr.Expression)
 
 	case Unary:
-		// Evaluate the operand first before applying the unary operator.
+		// Evaluate the operand, then apply the operator to its VALUE.
 		rightVal, err := e.Evaluate(expr.Right)
-
-		// Propagate any error encountered while evaluating the operand.
 		if err != nil {
 			return nil, err
 		}
 
-		// Determine which unary operation to perform.
 		switch expr.Operator.Type {
 
 		case MINUS:
-			// Unary negation is only valid for numeric operands.
-			// Type assertion checks whether the evaluated value is a float64.
+			// Negation: only valid on numbers.
 			number, ok := rightVal.(float64)
-
 			if !ok {
-				// Return a runtime error if the operand is not a number.
 				return nil, RuntimeError{
 					Operator: expr.Operator,
 					Message:  "Operand must be a number.",
 				}
 			}
-
-			// Negate the number and return the result without an error.
 			return -number, nil
 
 		case BANG:
-			// Logical NOT returns the opposite of the operand's truthiness.
+			// Logical not: works on any value, using the truthiness rule below.
 			return !isTruthy(rightVal), nil
 
 		default:
@@ -103,40 +105,49 @@ func (e *Evaluator) Evaluate(expr Expr) (any, error) {
 				Message:  fmt.Sprintf("Unsupported unary operator '%s'.", expr.Operator.Lexeme),
 			}
 		}
+
 	case Binary:
-		// Evaluate the left operand first.
+		// Left operand is always evaluated first (left-to-right order).
 		leftVal, err := e.Evaluate(expr.Left)
 		if err != nil {
 			return nil, err
 		}
 
-		// Handle logical operators before evaluating the right operand.
+		// Step 1 - short-circuit check, for and/or only.
+		// If the left value already decides the result, return it right now
+		// WITHOUT evaluating the right side (so any error or side effect there
+		// never happens). Otherwise do nothing and continue to step 2.
+		//   and: left is falsey  -> result is left
+		//   or:  left is truthy  -> result is left
 		switch expr.Operator.Type {
 		case AND:
-			// If the left operand is falsey, return it without evaluating the right.
 			if !isTruthy(leftVal) {
 				return leftVal, nil
 			}
 
 		case OR:
-			// If the left operand is truthy, return it without evaluating the right.
 			if isTruthy(leftVal) {
 				return leftVal, nil
 			}
 		}
 
-		// Evaluate the right operand if necessary.
+		// Step 2 - evaluate the right operand (reached by every operator
+		// except a short-circuited and/or).
 		rightVal, err := e.Evaluate(expr.Right)
 		if err != nil {
 			return nil, err
 		}
 
+		// Step 3 - apply the operator to the two computed values.
 		switch expr.Operator.Type {
 		case AND, OR:
+			// Left didn't decide it, so the result is the right value.
+			// and/or return one of their operands, not necessarily a boolean.
 			return rightVal, nil
 
 		case PLUS:
-			// Addition supports either two numbers or two strings.
+			// Two numbers add; two strings concatenate; any other mix is an
+			// error (no implicit conversion).
 			leftNum, leftIsNum := leftVal.(float64)
 			rightNum, rightIsNum := rightVal.(float64)
 
@@ -159,7 +170,8 @@ func (e *Evaluator) Evaluate(expr Expr) (any, error) {
 		case MINUS, STAR, SLASH, PERCENT,
 			GREATER, GREATER_EQUAL, LESS, LESS_EQUAL:
 
-			// These operators require numeric operands.
+			// All of these need two numbers. The check is done on the computed
+			// values, since only now do we know what a variable actually held.
 			leftNum, leftIsNum := leftVal.(float64)
 			rightNum, rightIsNum := rightVal.(float64)
 
@@ -176,6 +188,7 @@ func (e *Evaluator) Evaluate(expr Expr) (any, error) {
 			case STAR:
 				return leftNum * rightNum, nil
 			case SLASH:
+				// Division by zero is a runtime error, not Infinity.
 				if rightNum == 0 {
 					return nil, RuntimeError{
 						Operator: expr.Operator,
@@ -184,6 +197,7 @@ func (e *Evaluator) Evaluate(expr Expr) (any, error) {
 				}
 				return leftNum / rightNum, nil
 			case PERCENT:
+				// Remainder, with the same zero check as division.
 				if rightNum == 0 {
 					return nil, RuntimeError{
 						Operator: expr.Operator,
@@ -202,6 +216,7 @@ func (e *Evaluator) Evaluate(expr Expr) (any, error) {
 			}
 
 		case EQUAL_EQUAL:
+			// Equality accepts any two values, so there is no type check.
 			return isEqual(leftVal, rightVal), nil
 
 		case BANG_EQUAL:
@@ -215,27 +230,28 @@ func (e *Evaluator) Evaluate(expr Expr) (any, error) {
 		}
 	}
 
+	// Reached only for a node type the evaluator doesn't know about.
 	return nil, fmt.Errorf("Unsupported expression type %T.", expr)
 }
 
-// isTruthy determines whether a runtime value is considered true or false.
-
+// isTruthy is the single definition of "true-ish" for the language.
+// Only null and false are falsey; everything else (including 0 and "") is truthy.
+// Used by ! and by and/or.
 func isTruthy(value any) bool {
-
-	// Nil represents a falsey value.
 	if value == nil {
 		return false
 	}
 
-	// If the value is a boolean, return its actual boolean value.
 	if boolean, ok := value.(bool); ok {
 		return boolean
 	}
 
-	// Numbers, strings, and other non-nil, non-boolean values are truthy.
 	return true
 }
 
+// isEqual decides whether two values are equal, comparing by value.
+// null equals only null. Values of different types are never equal
+// (so 1 == "1" is false, not an error).
 func isEqual(a, b any) bool {
 	if a == nil && b == nil {
 		return true
