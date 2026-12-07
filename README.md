@@ -219,6 +219,55 @@ If any expression line has a syntax error, the CLI reports the errors to
 stderr, prints no ASTs to stdout, and exits with code `65`. Scanner errors also
 exit `65` and prevent parsing.
 
+## Evaluation semantics
+
+### Value representation
+
+Evaluation uses these runtime values:
+
+| Source value | Go representation |
+|---|---|
+| Number | `float64` |
+| String | `string` |
+| Boolean | `bool` |
+| `null` | `nil` |
+
+The scanner converts numeric lexemes and the parser constructs an AST without
+changing these runtime representations.
+
+### Truthiness
+
+Only `null` and `false` are falsey. Every other value is truthy, including
+numeric zero (`0`) and the empty string (`""`). Unary `!` uses this rule.
+`and` and `or` return an operand rather than always returning a boolean:
+short-circuiting `and` returns the falsey left operand, while short-circuiting
+`or` returns the truthy left operand. Otherwise, they return the evaluated
+right operand.
+
+### Value printing
+
+In `--eval` mode and in the REPL, `null` prints as `null`, strings print
+without surrounding quotes, booleans print as `true` or `false`, and numbers
+use fixed-point formatting with trailing `.0` removed. Runtime errors print to
+stderr as `[line N] Runtime error: message`.
+
+### Arithmetic and division
+
+`+` adds two numbers or concatenates two strings. Adding a string to a number,
+or another mismatched pair of values, reports
+`Operands must be two numbers or two strings.`.
+
+Subtraction, multiplication, modulo, and numeric comparisons require two
+numbers. Division and modulo reject a zero right operand with
+`Division by zero.` rather than producing infinity or a special remainder.
+
+### Equality
+
+`==` and `!=` accept any value pair. Equality compares values of the same
+supported type and false is returned across mismatched types. `null` equals
+only `null`. Numbers are `float64` values, so equality uses exact stored-value
+comparison; for example, `0.1 + 0.2 == 0.3` evaluates to `false`.
+
 ## Lab 1 scope
 
 The scanner's job is to classify source characters into tokens. Parsing turns
@@ -286,8 +335,9 @@ into:
   unmatched delimiters, lexical failures, and recovery across expression
   lines.
 
-Lab 3 currently has 45 sidecar cases for literal values, grouping, logical and
-unary operators, arithmetic, comparisons, and string addition.
+Lab 3 currently has 60 sidecar cases for literal values, grouping, logical and
+unary operators, arithmetic, equality and comparison operators, and string
+addition.
 
 Run the suites locally after building the interpreter:
 
@@ -354,3 +404,4 @@ Output:
 | Lab 0 | Added plain-file invocation that checks the file and prints `Hello World`. |
 | Lab 1 | Scanner token rules, `--tokenize` file scanning, scanner REPL, and scanner test suite. |
 | Lab 2 | Added an expression grammar and recursive-descent parser, parenthesized AST output, `--parse` file mode, and line-based parse error recovery. |
+| Lab 3 | Added bottom-up expression evaluation, runtime values, `--eval` file mode, evaluator REPL integration, and the Lab 3 test suite. |

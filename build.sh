@@ -4,5 +4,5 @@ set -e
 # Create bin output directory
 mkdir -p bin
 
-# Compile main.go into an executable inside bin/
-go build -o bin/interpreter ./cmd/interpreter
+# main.go now lives in the repo root, so build the root package (".")
+go build -o bin/interpreter .
