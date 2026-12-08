@@ -1,8 +1,11 @@
-package main
+package evaluator
 
 import (
 	"fmt"
 	"math"
+
+	"GoPenguin-Interpreter/parser"
+	"GoPenguin-Interpreter/scanner"
 )
 
 // RuntimeError is what the evaluator returns when a valid tree can't be
@@ -10,7 +13,7 @@ import (
 // It carries the token responsible so the error can be reported with a line
 // number. For variable errors, that token is the variable's name.
 type RuntimeError struct {
-	Operator Token
+	Operator scanner.Token
 	Message  string
 }
 
@@ -36,7 +39,7 @@ func NewEvaluator() *Evaluator {
 
 // Define creates a variable in the current environment.
 // Nothing calls this yet; it's for when declarations are added.
-func (e *Evaluator) Define(name Token, value any) {
+func (e *Evaluator) Define(name scanner.Token, value any) {
 	e.environment.Define(name, value)
 }
 
@@ -46,19 +49,19 @@ func (e *Evaluator) Define(name Token, value any) {
 // their values. On any failure it returns (nil, error) and every caller
 // passes that error straight up, so the whole evaluation stops at the first
 // problem and the error surfaces at the top.
-func (e *Evaluator) Evaluate(expr Expr) (any, error) {
+func (e *Evaluator) Evaluate(expr parser.Expr) (any, error) {
 
 	switch expr := expr.(type) {
 
-	case Literal:
+	case parser.Literal:
 		// Leaf: the value was already computed by the scanner.
 		return expr.Value, nil
 
-	case Variable:
+	case parser.Variable:
 		// Leaf: look the name up in the environment. Fails if it was never defined.
 		return e.environment.Get(expr.Name)
 
-	case Assign:
+	case parser.Assign:
 		// Compute the new value first, then store it. Storing fails if the
 		// variable doesn't already exist (assignment never creates variables).
 		// The assigned value is also the result, so "a = b = 3" works.
@@ -71,11 +74,11 @@ func (e *Evaluator) Evaluate(expr Expr) (any, error) {
 		}
 		return value, nil
 
-	case Grouping:
+	case parser.Grouping:
 		// Parentheses have no runtime effect; just evaluate what's inside.
 		return e.Evaluate(expr.Expression)
 
-	case Unary:
+	case parser.Unary:
 		// Evaluate the operand, then apply the operator to its VALUE.
 		rightVal, err := e.Evaluate(expr.Right)
 		if err != nil {
@@ -84,7 +87,7 @@ func (e *Evaluator) Evaluate(expr Expr) (any, error) {
 
 		switch expr.Operator.Type {
 
-		case MINUS:
+		case scanner.MINUS:
 			// Negation: only valid on numbers.
 			number, ok := rightVal.(float64)
 			if !ok {
@@ -95,7 +98,7 @@ func (e *Evaluator) Evaluate(expr Expr) (any, error) {
 			}
 			return -number, nil
 
-		case BANG:
+		case scanner.BANG:
 			// Logical not: works on any value, using the truthiness rule below.
 			return !isTruthy(rightVal), nil
 
@@ -106,7 +109,7 @@ func (e *Evaluator) Evaluate(expr Expr) (any, error) {
 			}
 		}
 
-	case Binary:
+	case parser.Binary:
 		// Left operand is always evaluated first (left-to-right order).
 		leftVal, err := e.Evaluate(expr.Left)
 		if err != nil {
@@ -120,12 +123,12 @@ func (e *Evaluator) Evaluate(expr Expr) (any, error) {
 		//   and: left is falsey  -> result is left
 		//   or:  left is truthy  -> result is left
 		switch expr.Operator.Type {
-		case AND:
+		case scanner.AND:
 			if !isTruthy(leftVal) {
 				return leftVal, nil
 			}
 
-		case OR:
+		case scanner.OR:
 			if isTruthy(leftVal) {
 				return leftVal, nil
 			}
@@ -140,12 +143,12 @@ func (e *Evaluator) Evaluate(expr Expr) (any, error) {
 
 		// Step 3 - apply the operator to the two computed values.
 		switch expr.Operator.Type {
-		case AND, OR:
+		case scanner.AND, scanner.OR:
 			// Left didn't decide it, so the result is the right value.
 			// and/or return one of their operands, not necessarily a boolean.
 			return rightVal, nil
 
-		case PLUS:
+		case scanner.PLUS:
 			// Two numbers add; two strings concatenate; any other mix is an
 			// error (no implicit conversion).
 			leftNum, leftIsNum := leftVal.(float64)
@@ -167,8 +170,8 @@ func (e *Evaluator) Evaluate(expr Expr) (any, error) {
 				Message:  "Operands must be two numbers or two strings.",
 			}
 
-		case MINUS, STAR, SLASH, PERCENT,
-			GREATER, GREATER_EQUAL, LESS, LESS_EQUAL:
+		case scanner.MINUS, scanner.STAR, scanner.SLASH, scanner.PERCENT,
+			scanner.GREATER, scanner.GREATER_EQUAL, scanner.LESS, scanner.LESS_EQUAL:
 
 			// All of these need two numbers. The check is done on the computed
 			// values, since only now do we know what a variable actually held.
@@ -183,11 +186,11 @@ func (e *Evaluator) Evaluate(expr Expr) (any, error) {
 			}
 
 			switch expr.Operator.Type {
-			case MINUS:
+			case scanner.MINUS:
 				return leftNum - rightNum, nil
-			case STAR:
+			case scanner.STAR:
 				return leftNum * rightNum, nil
-			case SLASH:
+			case scanner.SLASH:
 				// Division by zero is a runtime error, not Infinity.
 				if rightNum == 0 {
 					return nil, RuntimeError{
@@ -196,7 +199,7 @@ func (e *Evaluator) Evaluate(expr Expr) (any, error) {
 					}
 				}
 				return leftNum / rightNum, nil
-			case PERCENT:
+			case scanner.PERCENT:
 				// Remainder, with the same zero check as division.
 				if rightNum == 0 {
 					return nil, RuntimeError{
@@ -205,21 +208,21 @@ func (e *Evaluator) Evaluate(expr Expr) (any, error) {
 					}
 				}
 				return math.Mod(leftNum, rightNum), nil
-			case GREATER:
+			case scanner.GREATER:
 				return leftNum > rightNum, nil
-			case GREATER_EQUAL:
+			case scanner.GREATER_EQUAL:
 				return leftNum >= rightNum, nil
-			case LESS:
+			case scanner.LESS:
 				return leftNum < rightNum, nil
-			case LESS_EQUAL:
+			case scanner.LESS_EQUAL:
 				return leftNum <= rightNum, nil
 			}
 
-		case EQUAL_EQUAL:
+		case scanner.EQUAL_EQUAL:
 			// Equality accepts any two values, so there is no type check.
 			return isEqual(leftVal, rightVal), nil
 
-		case BANG_EQUAL:
+		case scanner.BANG_EQUAL:
 			return !isEqual(leftVal, rightVal), nil
 
 		default:

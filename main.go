@@ -8,6 +8,10 @@ import (
 	"os"
 	"strconv"
 	"strings"
+
+	"GoPenguin-Interpreter/evaluator"
+	"GoPenguin-Interpreter/parser"
+	"GoPenguin-Interpreter/scanner"
 )
 
 // main picks a mode from the command-line arguments:
@@ -74,29 +78,29 @@ func runLab0(path string) {
 // line are still there on later lines.
 func runREPL() {
 	reader := bufio.NewReader(os.Stdin)
-	evaluator := NewEvaluator()
+	interp := evaluator.NewEvaluator()
 	for {
 		fmt.Print("> ")
 		// The last line of input may arrive together with the end-of-input
 		// signal, so the line is handled first and the signal checked after.
 		line, err := reader.ReadString('\n')
 		if line != "" {
-			tokens, failed := NewScanner(line).ScanTokens()
+			tokens, failed := scanner.NewScanner(line).ScanTokens()
 			// Only the EOF token present means the line was blank/comment-only: skip it.
 			// If scanning failed, the scanner already printed its message.
 			if !failed && len(tokens) > 1 {
-				expr, parseErr := NewParser(tokens).Parse()
+				expr, parseErr := parser.NewParser(tokens).Parse()
 				if parseErr != nil {
 					// Syntax error: print it, nothing is evaluated.
-					if syntaxErr, ok := parseErr.(parseError); ok {
-						reportParseError(syntaxErr)
+					if syntaxErr, ok := parseErr.(parser.ParseError); ok {
+						parser.ReportParseError(syntaxErr)
 					} else {
 						fmt.Fprintln(os.Stderr, parseErr)
 					}
 				} else {
 					// Parsed fine: evaluate. A runtime error is printed and the
 					// loop continues (unlike file mode, which exits 70).
-					value, evalErr := evaluator.Evaluate(expr)
+					value, evalErr := interp.Evaluate(expr)
 					if evalErr != nil {
 						reportRuntimeError(evalErr)
 					} else {
@@ -125,9 +129,7 @@ func runFileTokenize(path string) {
 		fmt.Fprintf(os.Stderr, "ama: cannot read '%s': %v\n", path, err)
 		os.Exit(65)
 	}
-	scanner := NewScanner(string(source))
-
-	tokens, failed := scanner.ScanTokens()
+	tokens, failed := scanner.NewScanner(string(source)).ScanTokens()
 
 	if failed {
 		os.Exit(65)
@@ -150,26 +152,26 @@ func runFileEval(path string) {
 		os.Exit(65)
 	}
 
-	tokens, failed := NewScanner(string(source)).ScanTokens()
+	tokens, failed := scanner.NewScanner(string(source)).ScanTokens()
 	if failed {
 		os.Exit(65)
 	}
 
 	// Every line is parsed BEFORE anything is evaluated, and every syntax error
 	// is reported. This is why a bad line late in the file means no output at all.
-	expressions, parseErrors := parseExpressions(tokens)
+	expressions, parseErrors := parser.ParseExpressions(tokens)
 	if len(parseErrors) > 0 {
 		for _, parseErr := range parseErrors {
-			reportParseError(parseErr)
+			parser.ReportParseError(parseErr)
 		}
 		os.Exit(65)
 	}
 
 	// All expressions share one evaluator, so an assignment on one line is
 	// visible to later lines. Evaluation stops at the first runtime error.
-	evaluator := NewEvaluator()
+	interp := evaluator.NewEvaluator()
 	for _, expr := range expressions {
-		value, err := evaluator.Evaluate(expr)
+		value, err := interp.Evaluate(expr)
 		if err != nil {
 			reportRuntimeError(err)
 			os.Exit(70)
@@ -183,7 +185,7 @@ func runFileEval(path string) {
 // The line comes from the token stored in the error. If the error didn't come
 // from the evaluator's own error type, there is no token, so no line is shown.
 func reportRuntimeError(err error) {
-	var runtimeErr RuntimeError
+	var runtimeErr evaluator.RuntimeError
 	if errors.As(err, &runtimeErr) {
 		fmt.Fprintf(os.Stderr, "[line %d] Runtime error: %s\n",
 			runtimeErr.Operator.Line, runtimeErr.Message)
@@ -218,15 +220,15 @@ func runFileParse(path string) {
 		os.Exit(65)
 	}
 
-	tokens, failed := NewScanner(string(source)).ScanTokens()
+	tokens, failed := scanner.NewScanner(string(source)).ScanTokens()
 	if failed {
 		os.Exit(65)
 	}
 
-	expressions, parseErrors := parseExpressions(tokens)
+	expressions, parseErrors := parser.ParseExpressions(tokens)
 	if len(parseErrors) > 0 {
 		for _, parseErr := range parseErrors {
-			reportParseError(parseErr)
+			parser.ReportParseError(parseErr)
 		}
 		os.Exit(65)
 	}

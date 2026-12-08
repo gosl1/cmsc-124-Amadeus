@@ -1,6 +1,7 @@
-package main
+package parser
 
 import (
+	"GoPenguin-Interpreter/scanner"
 	"fmt"
 	"strconv"
 )
@@ -17,25 +18,25 @@ type Expr interface {
 // Token is kept so the node can still point back to a source line.
 type Literal struct {
 	Value any
-	Token Token
+	Token scanner.Token
 }
 
 // Variable is a leaf node that reads a named variable. The name is looked up
 // in the environment at evaluation time, not at parse time.
 type Variable struct {
-	Name Token
+	Name scanner.Token
 }
 
 // Assign stores the result of Value into an existing variable called Name.
 // It is itself an expression, so it also produces the stored value.
 type Assign struct {
-	Name  Token
+	Name  scanner.Token
 	Value Expr
 }
 
 // Unary applies Operator to a single child (Right).
 type Unary struct {
-	Operator Token
+	Operator scanner.Token
 	Right    Expr
 }
 
@@ -44,7 +45,7 @@ type Unary struct {
 // decides how to treat each.
 type Binary struct {
 	Left     Expr
-	Operator Token
+	Operator scanner.Token
 	Right    Expr
 }
 

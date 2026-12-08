@@ -1,9 +1,11 @@
-package main
+package parser
 
 import (
 	"io"
 	"os"
 	"testing"
+
+	"GoPenguin-Interpreter/scanner"
 )
 
 func TestParseErrorReporting(t *testing.T) {
@@ -31,8 +33,7 @@ func TestParseErrorReporting(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			hadError = false
-			tokens, failed := NewScanner(tt.src).ScanTokens()
+			tokens, failed := scanner.NewScanner(tt.src).ScanTokens()
 			if failed {
 				t.Fatal("scanner rejected parser test input")
 			}
@@ -41,9 +42,9 @@ func TestParseErrorReporting(t *testing.T) {
 			if err == nil {
 				t.Fatal("expected parse error")
 			}
-			parseErr, ok := err.(parseError)
+			parseErr, ok := err.(ParseError)
 			if !ok {
-				t.Fatalf("expected parseError, got %T", err)
+				t.Fatalf("expected ParseError, got %T", err)
 			}
 
 			oldStderr := os.Stderr
@@ -52,7 +53,7 @@ func TestParseErrorReporting(t *testing.T) {
 				t.Fatal(pipeErr)
 			}
 			os.Stderr = writer
-			reportParseError(parseErr)
+			ReportParseError(parseErr)
 			_ = writer.Close()
 			os.Stderr = oldStderr
 
@@ -69,13 +70,12 @@ func TestParseErrorReporting(t *testing.T) {
 }
 
 func TestParseExpressionsByLine(t *testing.T) {
-	hadError = false
-	tokens, failed := NewScanner("1 + 2\n\n// ignored\n3 * 4").ScanTokens()
+	tokens, failed := scanner.NewScanner("1 + 2\n\n// ignored\n3 * 4").ScanTokens()
 	if failed {
 		t.Fatal("scanner rejected parser test input")
 	}
 
-	expressions, parseErrors := parseExpressions(tokens)
+	expressions, parseErrors := ParseExpressions(tokens)
 	if len(parseErrors) != 0 {
 		t.Fatalf("unexpected parse errors: %v", parseErrors)
 	}
@@ -91,8 +91,7 @@ func TestParseExpressionsByLine(t *testing.T) {
 }
 
 func TestLiteralRetainsSourceToken(t *testing.T) {
-	hadError = false
-	tokens, failed := NewScanner("  42").ScanTokens()
+	tokens, failed := scanner.NewScanner("  42").ScanTokens()
 	if failed {
 		t.Fatal("scanner rejected literal test input")
 	}
@@ -105,7 +104,7 @@ func TestLiteralRetainsSourceToken(t *testing.T) {
 	if !ok {
 		t.Fatalf("Parse() returned %T, want Literal", expr)
 	}
-	if got, want := literal.Token.Type, NUMBER; got != want {
+	if got, want := literal.Token.Type, scanner.NUMBER; got != want {
 		t.Errorf("literal token type = %q, want %q", got, want)
 	}
 	if got, want := literal.Token.Lexeme, "42"; got != want {
@@ -123,13 +122,12 @@ func TestLiteralRetainsSourceToken(t *testing.T) {
 }
 
 func TestParseExpressionsContinuesAfterErrors(t *testing.T) {
-	hadError = false
-	tokens, failed := NewScanner("1 + )\n2 + * 3\n4").ScanTokens()
+	tokens, failed := scanner.NewScanner("1 + )\n2 + * 3\n4").ScanTokens()
 	if failed {
 		t.Fatal("scanner rejected parser recovery test input")
 	}
 
-	expressions, parseErrors := parseExpressions(tokens)
+	expressions, parseErrors := ParseExpressions(tokens)
 	if got, want := len(parseErrors), 2; got != want {
 		t.Fatalf("got %d parse errors, want %d", got, want)
 	}
@@ -148,13 +146,12 @@ func TestParseExpressionsContinuesAfterErrors(t *testing.T) {
 }
 
 func TestParseExpressionsReportsErrorAfterValidLine(t *testing.T) {
-	hadError = false
-	tokens, failed := NewScanner("1 + 2\n3 + )\n4").ScanTokens()
+	tokens, failed := scanner.NewScanner("1 + 2\n3 + )\n4").ScanTokens()
 	if failed {
 		t.Fatal("scanner rejected parser recovery test input")
 	}
 
-	expressions, parseErrors := parseExpressions(tokens)
+	expressions, parseErrors := ParseExpressions(tokens)
 	if got, want := len(parseErrors), 1; got != want {
 		t.Fatalf("got %d parse errors, want %d", got, want)
 	}
